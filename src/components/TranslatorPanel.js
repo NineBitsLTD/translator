@@ -1,7 +1,7 @@
 import * as vscode from 'vscode';
 import { createNonce } from '../utils/createNonce';
 import { catalogLanguages } from './modelCatalog';
-import { Translation } from './Translation';
+import { Translation, USER_PRIORITY } from './Translation';
 import { TranslatorSettings } from './TranslatorSettings';
 
 /** The languages at the top of the lists. */
@@ -186,7 +186,7 @@ export class TranslatorPanel {
         this._running = abort;
         try {
             const result = await this._translation.translate([String(text ?? '')], {
-                from, to, markdown: !!markdown, signal: abort.signal,
+                from, to, markdown: !!markdown, priority: USER_PRIORITY, signal: abort.signal,
                 onProgress: (done, total) => this._post({ type: 'translating', done, total }),
             });
             return { text: result.texts[0], from: result.from, to: result.to, route: result.route.map(hop => hop.folder.split(/[/\\]/).pop()) };

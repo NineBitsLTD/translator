@@ -1,0 +1,30 @@
+{
+  "opus-mt-en-ru en-ru": {
+    "Settings": "Параметры",
+    "Not found.": "Не найден.",
+    "Save the file.": "Сохранить файл.",
+    "The tests pass now.": "Тесты проходят.",
+    "Let me check the current state of the repository.": "Позвольте мне проверить текущее состояние хранилища.",
+    "The build fails because the module cannot be resolved.": "Строение не работает, потому что модуль не может быть урегулирован.",
+    "I will add a new command and update the documentation.": "Я добавлю новую команду и обновлю документацию.",
+    "Run `npm install` before you start the server for the first time.": "Запусти `npm install` перед тем, как запустить сервер в первый раз.",
+    "The function returns an empty array when nothing matches the filter.": "Функция возвращает пустой массив, когда ничего не совпадает с фильтром.",
+    "Open src/main.js and look at the way the connection is closed at the end.": "Откройте src/main.js и посмотрите, как соединение закрыто в конце.",
+    "The windows of the editor share only the files of the models, so every one of them keeps its own copy in memory.": "Окна редактора делятся только файлами моделей, поэтому каждый из них хранит свою копию в памяти.",
+    "If the process does not answer within a few seconds, the window starts another one and sends the request again.": "Если процесс не отвечает в течение нескольких секунд, окно начинает другой и отправляет запрос снова.",
+    "Although the first version worked well on small files, it became slow as soon as the documents grew to several thousand lines, and nobody noticed it until the release.": "Хотя первая версия хорошо работала над небольшими файлами, она стала медленной, как только документы выросли до нескольких тысяч строк, и никто не заметил ее до выхода.",
+    "The queue takes the requests of the user before those of the chat, gives every window its turn after each sentence, and forgets the requests of a window that has been closed, so that a long document never holds up the others.": "Остров принимает запросы пользователя перед запросами чата, дает каждому окну свой ход после каждого предложения и забывает просьбы окна, которое было закрыто, так что длинный документ никогда не держит остальных."
+  },
+  "m2m100_418M en-uk": {
+    "Settings": "Налаштування",
+    "Not found.": "Не знайдено",
+    "Save the file.": "Зберегти файл.",
+    "The tests pass now.": "Тести вже пройшли.",
+    "Let me check the current state of the repository.": "Перевірте теперішній стан репозиторії.",
+    "The build fails because the module cannot be resolved.": "Будівництво не спрацює, оскільки модуль не може бути вирішений.",
+    "I will add a new command and update the documentation.": "Я додаю нову команду і оновлю документацію.",
+    "Run `npm install` before you start the server for the first time.": "Виконайте `npm install` перед тим, як запустити сервер вперше.",
+    "The function returns an empty array when nothing matches the filter.": "Функція повертає порожню смугу, коли нічого не відповідає фільтру.",
+    "Open src/main.js and look at the way the connection is closed at the end.": "Відкрийте src/main.js і подивіться, як зв'язок закривається в кінці."
+  }
+}

@@ -7,6 +7,9 @@ import { suggestDownloads } from './modelCatalog';
  * @typedef {{ error: string, from?: string, to?: string, downloads?: Download[] }} TranslationFailure
  */
 
+/** What the user asks for and waits for goes before what other extensions translate (priority 0). */
+export const USER_PRIORITY = 1;
+
 /**
  * What the panel, the commands and the API share: the languages of a request (the settings fill in
  * what it leaves out) and the engine's answers with what to download when no model can do the pair.
@@ -35,17 +38,17 @@ export class Translation {
 
     /**
      * @param {string[]} texts
-     * @param {{ from?: string, to?: string, markdown?: boolean, signal?: AbortSignal, onProgress?: (done: number, total: number) => void }} [options]
+     * @param {{ from?: string, to?: string, markdown?: boolean, priority?: number, signal?: AbortSignal, onProgress?: (done: number, total: number) => void }} [options]
      * @returns {Promise<TranslateResult>}
      * @throws {Error} code `NO_MODEL` when no model can do the pair (`from`, `to`)
      */
-    translate(texts, { from, to, ...rest } = {}) {
+    translate(texts, { from, to, markdown, priority, signal, onProgress } = {}) {
         const settings = this._settings.get();
         const source = from || settings.source;
         const language = source === 'auto' ? this.engine.detect(texts.join('\n')) : source;
         // A text told to be in the very language chosen goes into the other one (selected Russian with Russian as the target)
         const target = to && !(source === 'auto' && to === language) ? to : this.targetFor(language);
-        return this.engine.translate(texts, { ...rest, from: language, to: target, beams: settings.beams });
+        return this.engine.translate(texts, { from: language, to: target, markdown, priority, signal, onProgress, beams: settings.beams });
     }
 
     /**
@@ -62,6 +65,7 @@ export class Translation {
      * @returns {Promise<TranslationFailure>} for showing
      */
     async failure(error) {
+        if (error?.code === 'ENGINE_GONE') return { error: vscode.l10n.t('The process that translates has ended unexpectedly. Try again.') };
         if (error?.code !== 'NO_MODEL') return { error: error?.message ?? String(error) };
         const { from, to } = error;
         const names = [Translation.languageName(from), Translation.languageName(to)];

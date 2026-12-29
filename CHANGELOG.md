@@ -2,6 +2,15 @@
 
 All notable changes to the "translator" extension are documented in this file.
 
+## [1.4.0]
+
+- All windows of VS Code share one process with the models instead of loading them in each; it ends when idle and gives its memory back
+- Windows take turns after every sentence, so a long file does not hold up the others; what is asked for in the side bar and for a selection goes before the translations of other extensions (`priority` in the API)
+- Less work and memory for the same translations: less than half of the processor time per sentence in our measurements, the memory of each step is given back at once
+- The telemetry of ONNX Runtime is turned off
+- When the shared process cannot be started, the window translates by itself as before; the output channel **Translator** says why
+- Fixed: after a request no model could do, the models were not freed when idle
+
 ## [1.3.0]
 
 - **View Translation** at the top of Markdown and plain text files: the whole file translated and shown beside it as a preview, Markdown rendered with its images; the file itself is not changed

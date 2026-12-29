@@ -5,6 +5,7 @@
 **/eslint.config.mjs
 src/**
 test/**
+docs/**
 node_modules/**
 AGENTS.md
 CLAUDE.md

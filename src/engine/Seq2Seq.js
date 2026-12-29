@@ -15,13 +15,30 @@ const CANDIDATES_PER_BEAM = 2;
  */
 
 /**
+ * Gives the memory of tensors back at once. Every token makes megabytes of them, and the garbage
+ * collector, which sees little of that memory, lets them pile up.
+ * @param {any[]} tensors not used any more
+ */
+function free(tensors) {
+    for (const { data } of tensors) if (data.buffer.byteLength) data.buffer.transfer?.(0);
+}
+
+/**
+ * @param {string} name of a state of the decoder
+ * @returns {boolean} whether it is of the encoder's attention: with a cache the decoder gives no new one, the first one stays
+ */
+function staysCached(name) {
+    return name.includes('.encoder.');
+}
+
+/**
  * @param {Float32Array} row the logits of one beam
  * @param {number[]} banned
+ * @param {Float64Array} out where the log-probabilities are written, as long as the row
  * @param {number} [forced] the only token allowed
- * @returns {Float64Array} log-probabilities
+ * @returns {Float64Array} out
  */
-function logSoftmax(row, banned, forced) {
-    const out = new Float64Array(row.length);
+function logSoftmax(row, banned, out, forced) {
     if (forced !== undefined) {
         out.fill(-Infinity);
         out[forced] = 0;
@@ -77,7 +94,13 @@ export class Seq2Seq {
      * @returns {Promise<Seq2Seq>}
      */
     static async load(ort, encoderPath, decoderPath, { heads, dimension, threads }) {
-        const session = { executionProviders: ['cpu'], graphOptimizationLevel: 'all', ...(threads ? { intraOpNumThreads: threads } : {}) };
+        const session = {
+            executionProviders: ['cpu'],
+            graphOptimizationLevel: 'all',
+            // Threads that wait actively for the next piece of work take twice the processor time and gain nothing here
+            extra: { session: { intra_op: { allow_spinning: '0' } } },
+            ...(threads ? { intraOpNumThreads: threads } : {}),
+        };
         const [encoder, decoder] = await Promise.all([ort.InferenceSession.create(encoderPath, session), ort.InferenceSession.create(decoderPath, session)]);
         return new Seq2Seq(ort, encoder, decoder, heads, dimension);
     }
@@ -127,7 +150,8 @@ export class Seq2Seq {
     }
 
     /**
-     * One token of every beam through the decoder.
+     * One token of every beam through the decoder. The past given is used up: what the new one does not
+     * take over is freed.
      * @param {number[]} tokens the last token of each beam
      * @param {{ hidden: any, mask: any }} encoded for each beam
      * @param {Record<string, any> | null} past
@@ -146,9 +170,9 @@ export class Seq2Seq {
         const out = await this._decoder.run(feeds);
         const next = {};
         for (const name of this._pastNames) {
-            // With a cache the decoder gives no new state of the encoder's attention: the first one stays
-            next[name] = past && name.includes('.encoder.') ? past[name] : out[name.replace('past_key_values', 'present')];
+            next[name] = past && staysCached(name) ? past[name] : out[name.replace('past_key_values', 'present')];
         }
+        if (past) free(this._pastNames.filter(name => !staysCached(name)).map(name => past[name]));
         return { logits: out.logits, past: next };
     }
 
@@ -167,38 +191,54 @@ export class Seq2Seq {
         const finished = [];
         let past = null;
         let encoded = encodedFor(1);
-        for (let length = 1; length <= maxLength; length++) {
-            signal?.throwIfAborted();
-            const step = await this._step(live.map(beam => beam.tokens[beam.tokens.length - 1]), encoded, past);
-            const vocabulary = step.logits.dims[2];
-            const lengthOfLogits = step.logits.dims[1];
-            const candidates = [];
-            live.forEach((beam, row) => {
-                const from = (row + 1) * lengthOfLogits * vocabulary - vocabulary;
-                const log = logSoftmax(step.logits.data.subarray(from, from + vocabulary), banned, length === 1 ? forcedFirst : undefined);
-                for (const token of topIndices(log, beams * CANDIDATES_PER_BEAM)) candidates.push({ row, token, score: beam.score + log[token] });
-            });
-            candidates.sort((a, b) => b.score - a.score);
-            const next = [];
-            const rows = [];
-            for (const candidate of candidates) {
-                if (next.length === beams) break;
-                const tokens = [...live[candidate.row].tokens, candidate.token];
-                if (candidate.token === eos) finished.push({ tokens: tokens.slice(1, -1), score: normalized(candidate.score, tokens.length - 1) });
-                else {
-                    next.push({ tokens, score: candidate.score });
-                    rows.push(candidate.row);
+        /** @type {Float64Array | undefined} */
+        let scores;
+        try {
+            for (let length = 1; length <= maxLength; length++) {
+                signal?.throwIfAborted();
+                const { logits, past: state } = await this._step(live.map(beam => beam.tokens[beam.tokens.length - 1]), encoded, past);
+                past = state;
+                const [, lengthOfLogits, vocabulary] = logits.dims;
+                scores ??= new Float64Array(vocabulary);
+                const candidates = [];
+                live.forEach((beam, row) => {
+                    const from = (row + 1) * lengthOfLogits * vocabulary - vocabulary;
+                    const log = logSoftmax(logits.data.subarray(from, from + vocabulary), banned, scores, length === 1 ? forcedFirst : undefined);
+                    for (const token of topIndices(log, beams * CANDIDATES_PER_BEAM)) candidates.push({ row, token, score: beam.score + log[token] });
+                });
+                free([logits]);
+                candidates.sort((a, b) => b.score - a.score);
+                const next = [];
+                const rows = [];
+                for (const candidate of candidates) {
+                    if (next.length === beams) break;
+                    const tokens = [...live[candidate.row].tokens, candidate.token];
+                    if (candidate.token === eos) finished.push({ tokens: tokens.slice(1, -1), score: normalized(candidate.score, tokens.length - 1) });
+                    else {
+                        next.push({ tokens, score: candidate.score });
+                        rows.push(candidate.row);
+                    }
                 }
+                finished.sort((a, b) => b.score - a.score);
+                finished.splice(beams);
+                if (!next.length) break;
+                if (finished.length === beams && (earlyStopping || normalized(next[0].score, length + 1) < finished[beams - 1].score)) break;
+                const same = rows.length === live.length && rows.every((row, index) => row === index);
+                if (!same) {
+                    for (const name of this._pastNames) {
+                        const old = past[name];
+                        past[name] = this._select(old, rows);
+                        free([old]);
+                    }
+                }
+                if (rows.length !== live.length) {
+                    free([encoded.hidden, encoded.mask]);
+                    encoded = encodedFor(rows.length);
+                }
+                live = next;
             }
-            finished.sort((a, b) => b.score - a.score);
-            finished.splice(beams);
-            if (!next.length) break;
-            if (finished.length === beams && (earlyStopping || normalized(next[0].score, length + 1) < finished[beams - 1].score)) break;
-            const same = rows.length === live.length && rows.every((row, index) => row === index);
-            past = step.past;
-            if (!same) for (const name of this._pastNames) past[name] = this._select(past[name], rows);
-            if (rows.length !== live.length) encoded = encodedFor(rows.length);
-            live = next;
+        } finally {
+            free([source.hidden, source.mask, encoded.hidden, encoded.mask, ...Object.values(past ?? {})]);
         }
         const best = finished[0] ?? { tokens: live[0].tokens.slice(1) };
         return best.tokens;
@@ -222,9 +262,11 @@ export class Seq2Seq {
             past = step.past;
             const vocabulary = step.logits.dims[2];
             const from = step.logits.data.length - vocabulary;
-            if (at >= skip) sum += logSoftmax(step.logits.data.subarray(from, from + vocabulary), banned)[target[at]];
+            if (at >= skip) sum += logSoftmax(step.logits.data.subarray(from, from + vocabulary), banned, new Float64Array(vocabulary))[target[at]];
+            free([step.logits]);
             last = target[at];
         }
+        free([encoded.hidden, encoded.mask, ...Object.values(past ?? {})]);
         return sum;
     }
 }

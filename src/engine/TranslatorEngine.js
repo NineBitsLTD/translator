@@ -2,6 +2,7 @@ import { readModelInfo, TranslationModel } from './TranslationModel.js';
 import { protectSpans, restoreSpans } from './protectSpans.js';
 import { routeTranslation } from './routeTranslation.js';
 import { segmentText } from './segmentText.js';
+import { TurnQueue } from './TurnQueue.js';
 import { guessLanguage } from '../utils/guessLanguage.js';
 
 /** A sentence longer than this is cut (the models take 512 tokens at most, and do worse near it). */
@@ -21,6 +22,9 @@ const CUT_AT = /[,;:—–]\s+/g;
  * @property {number} [beams] the width of the search (0 or none: what the model is made with)
  * @property {AbortSignal} [signal]
  * @property {(done: number, total: number) => void} [onProgress] per sentence
+ * @property {string[]} [folders] the models to use (the folders of the engine by default)
+ * @property {number} [priority] a higher one goes first (0 by default)
+ * @property {string} [owner] who asks: owners of the same priority take turns after every sentence
  * @typedef {{ texts: string[], from: string, to: string, route: Hop[] }} TranslateResult
  */
 
@@ -51,13 +55,34 @@ export class TranslatorEngine {
         this._cache = new Map();
         /** @type {Map<string, Promise<import('./TranslationModel.js').ModelInfo | null>>} */
         this._infos = new Map();
-        this._tail = Promise.resolve();
+        this._queue = new TurnQueue();
         this._idleTimer = null;
     }
 
-    /** Forgets what was read about the folders (they changed). */
-    invalidate() {
-        this._infos.clear();
+    /**
+     * Forgets and frees the models of folders whose files change or go away.
+     * @param {string[]} folders
+     * @returns {Promise<void>} when none of them is in use
+     */
+    invalidate(folders) {
+        for (const folder of folders) this._infos.delete(folder);
+        return this._queue.add(this._forget(folders), { priority: Infinity });
+    }
+
+    /** @param {string[]} folders */
+    async *_forget(folders) {
+        for (const folder of folders) {
+            this._infos.delete(folder);
+            for (const key of this._cache.keys()) if (key.startsWith(`${folder}\n`)) this._cache.delete(key);
+        }
+        await this._free(folders);
+    }
+
+    /** @param {string[]} folders their loaded models are released */
+    async _free(folders) {
+        const loaded = folders.map(folder => this._loaded.get(folder)).filter(Boolean);
+        for (const folder of folders) this._loaded.delete(folder);
+        await Promise.all(loaded.map(model => model.then(m => m.release()).catch(() => {})));
     }
 
     /**
@@ -66,7 +91,13 @@ export class TranslatorEngine {
      */
     async models(folders = this._folders()) {
         const found = await Promise.all(folders.map(async (folder) => {
-            if (!this._infos.has(folder)) this._infos.set(folder, readModelInfo(folder).catch(() => null));
+            if (!this._infos.has(folder)) {
+                this._infos.set(folder, readModelInfo(folder).catch(() => {
+                    // Its files may come later
+                    this._infos.delete(folder);
+                    return null;
+                }));
+            }
             const info = await this._infos.get(folder);
             return info && { ...info, folder };
         }));
@@ -93,66 +124,68 @@ export class TranslatorEngine {
     }
 
     /**
-     * Translates texts; they wait for the ones asked for earlier.
+     * Translates texts, a sentence at a time: those of a higher priority first, owners in turns, the
+     * texts of one owner after the ones it asked for earlier.
      * @param {string[]} texts
      * @param {TranslateOptions} options
      * @returns {Promise<TranslateResult>}
      */
     translate(texts, options) {
-        const job = this._tail.then(() => this._translate(texts, options));
-        this._tail = job.catch(() => {});
-        return job;
+        clearTimeout(this._idleTimer);
+        const { owner, priority, signal } = options;
+        return this._queue.add(this._translate(texts, options), { owner, priority, signal }).finally(() => this._scheduleRelease());
     }
 
-    /** Frees the loaded models. */
-    async release() {
+    /**
+     * Frees the loaded models, after the sentence being translated.
+     * @returns {Promise<void>}
+     */
+    release() {
         clearTimeout(this._idleTimer);
-        const loaded = [...this._loaded.values()];
-        this._loaded.clear();
-        await Promise.all(loaded.map(model => model.then(m => m.release()).catch(() => {})));
+        return this._queue.add(this._freeAll(), { priority: Infinity });
+    }
+
+    async *_freeAll() {
+        await this._free([...this._loaded.keys()]);
     }
 
     /**
      * @param {string[]} texts
      * @param {TranslateOptions} options
-     * @returns {Promise<TranslateResult>}
+     * @returns {AsyncGenerator<void, TranslateResult, void>} gives way after every sentence
      */
-    async _translate(texts, { from, to, markdown = false, beams, signal, onProgress }) {
-        clearTimeout(this._idleTimer);
+    async *_translate(texts, { from, to, markdown = false, beams, signal, onProgress, folders }) {
         const source = !from || from === 'auto' ? guessLanguage(texts.join('\n')) : from;
-        const route = await this.route(source, to);
+        const route = await this.route(source, to, folders);
         if (!route) throw Object.assign(new Error(`There is no model to translate from ${source} to ${to}.`), { code: 'NO_MODEL', from: source, to });
-        try {
-            const plans = texts.map(text => (route.length ? segmentText(text, { language: source, markdown }) : []));
-            const total = plans.reduce((sum, plan) => sum + plan.filter(segment => segment.translate).length, 0);
-            let done = 0;
-            const out = [];
-            for (let index = 0; index < texts.length; index++) {
-                if (!route.length) {
-                    out.push(texts[index]);
+        const plans = texts.map(text => (route.length ? segmentText(text, { language: source, markdown }) : []));
+        const total = plans.reduce((sum, plan) => sum + plan.filter(segment => segment.translate).length, 0);
+        let done = 0;
+        const out = [];
+        for (let index = 0; index < texts.length; index++) {
+            if (!route.length) {
+                out.push(texts[index]);
+                continue;
+            }
+            let result = '';
+            for (const segment of plans[index]) {
+                if (!segment.translate) {
+                    result += segment.text;
                     continue;
                 }
-                let result = '';
-                for (const segment of plans[index]) {
-                    if (!segment.translate) {
-                        result += segment.text;
-                        continue;
-                    }
-                    signal?.throwIfAborted();
-                    result += await this._sentence(segment.text, route, { markdown, beams, signal });
-                    onProgress?.(++done, total);
-                }
-                out.push(result);
+                signal?.throwIfAborted();
+                result += await this._sentence(segment.text, route, { markdown, beams, signal });
+                onProgress?.(++done, total);
+                if (done < total) yield;
             }
-            return { texts: out, from: source, to, route };
-        } finally {
-            this._scheduleRelease();
+            out.push(result);
         }
+        return { texts: out, from: source, to, route };
     }
 
     _scheduleRelease() {
-        if (!this.idleMs) return;
         clearTimeout(this._idleTimer);
+        if (!this.idleMs || this._queue.size) return;
         this._idleTimer = setTimeout(() => this.release(), this.idleMs);
         this._idleTimer.unref?.();
     }

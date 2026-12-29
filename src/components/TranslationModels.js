@@ -46,9 +46,11 @@ export class TranslationModels {
     /**
      * @param {vscode.ExtensionContext} context
      * @param {import('./TranslatorSettings').TranslatorSettings} settings
+     * @param {(folder: string) => Promise<void>} free frees a model before its files are deleted
      */
-    constructor(context, settings) {
+    constructor(context, settings, free) {
         this._settings = settings;
+        this._free = free;
         this.folder = join(context.globalStorageUri.fsPath, 'models');
         /** @type {Map<string, { done: number, total: number }>} the models being downloaded, by key */
         this.pending = new Map();
@@ -219,7 +221,9 @@ export class TranslationModels {
         }, remove);
         if (answer !== remove) return;
         await this._settings.removeModel(folder);
-        if (stored) await rm(folder, { recursive: true, force: true });
+        if (!stored) return;
+        await this._free(folder);
+        await rm(folder, { recursive: true, force: true });
     }
 
     /**

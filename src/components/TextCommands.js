@@ -1,4 +1,5 @@
 import * as vscode from 'vscode';
+import { USER_PRIORITY } from './Translation';
 
 /**
  * The commands on text: a selection into the panel or replaced by its translation, the clipboard
@@ -103,7 +104,7 @@ export class TextCommands {
         const { editor: { document }, selections } = selected;
         const { version } = document;
         const markdown = document.languageId === 'markdown';
-        const result = await this._withProgress(vscode.l10n.t('Translating the selection'), options => this._translation.translate(selections.map(selection => document.getText(selection)), { ...options, markdown }));
+        const result = await this._withProgress(vscode.l10n.t('Translating the selection'), options => this._translation.translate(selections.map(selection => document.getText(selection)), { ...options, markdown, priority: USER_PRIORITY }));
         if (!result) return;
         // The selection is of the text as it was: edited meanwhile, it would replace something else
         if (document.isClosed || document.version !== version) {
@@ -127,6 +128,7 @@ export class TextCommands {
             return null;
         }
         const markdown = document.languageId === 'markdown';
+        // Not before the others: a file may take minutes
         const result = await this._withProgress(vscode.l10n.t('Translating the file'), options => this._translation.translate([document.getText()], { ...options, markdown }));
         return result ? { document, text: result.texts[0], language: result.to } : null;
     }
@@ -145,7 +147,7 @@ export class TextCommands {
 
     /**
      * @param {string | string[]} texts
-     * @param {{ from?: string, to?: string, markdown?: boolean }} [options]
+     * @param {{ from?: string, to?: string, markdown?: boolean, priority?: number }} [options]
      * @returns {Promise<string | string[]>} in the form given
      */
     async _forExtensions(texts, options) {
